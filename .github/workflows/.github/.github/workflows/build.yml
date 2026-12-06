@@ -1,0 +1,390 @@
+name: Build Motviyka Visuals Fabric 1.21.11
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Base
+        uses: actions/checkout@v4
+        with:
+          repository: 'FabricMC/fabric-example-mod'
+          ref: '1.21.1'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Inject Pulse Code & Modules
+        run: |
+          rm -rf src/main/java/* src/main/resources/*
+          mkdir -p src/main/java/ru/motviyka/visuals/{gui,hud,mixin,module,util}
+          mkdir -p src/main/resources/assets/motviykavisuals/font
+
+          cat << 'EOF' > src/main/resources/fabric.mod.json
+          {
+            "schemaVersion": 1,
+            "id": "motviykavisuals",
+            "version": "4.1.0",
+            "name": "Motviyka Visuals",
+            "description": "Visuals & HUD Client in Pulse Style",
+            "authors": ["Motviyka"],
+            "environment": "client",
+            "entrypoints": {
+              "client": ["ru.motviyka.visuals.MotviykaVisuals"]
+            },
+            "mixins": ["motviykavisuals.mixins.json"],
+            "depends": {
+              "fabricloader": ">=0.16.0",
+              "minecraft": ">=1.21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/motviykavisuals.mixins.json
+          {
+            "required": true,
+            "minVersion": "0.8",
+            "package": "ru.motviyka.visuals.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "mixins": [
+              "GuiMixin",
+              "LevelRendererMixin",
+              "LevelMixin",
+              "ItemInHandRendererMixin",
+              "GameRendererMixin"
+            ],
+            "injectors": { "defaultRequire": 1 }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/motviykavisuals/font/inter.json
+          {
+            "providers": [
+              {
+                "type": "ttf",
+                "file": "motviykavisuals:font/inter_semibold.ttf",
+                "shift": [0, 0],
+                "size": 11.0,
+                "oversample": 2.0
+              }
+            ]
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/MotviykaVisuals.java
+          package ru.motviyka.visuals;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import org.lwjgl.glfw.GLFW;
+          import ru.motviyka.visuals.gui.PulseClickGuiScreen;
+          import ru.motviyka.visuals.module.ModuleManager;
+          public class MotviykaVisuals implements ClientModInitializer {
+              private static MotviykaVisuals instance;
+              private ModuleManager moduleManager;
+              @Override
+              public void onInitializeClient() {
+                  instance = this;
+                  this.moduleManager = new ModuleManager();
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      if (client.player == null) return;
+                      if (GLFW.glfwGetKey(client.getWindow().getHandle(), GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS) {
+                          if (!(client.currentScreen instanceof PulseClickGuiScreen)) {
+                              client.setScreen(new PulseClickGuiScreen());
+                          }
+                      }
+                  });
+              }
+              public static MotviykaVisuals getInstance() { return instance; }
+              public ModuleManager getModuleManager() { return moduleManager; }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/util/PulseTextRenderer.java
+          package ru.motviyka.visuals.util;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.text.Style;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Identifier;
+          import net.minecraft.util.math.MathHelper;
+          public class PulseTextRenderer {
+              public static final Identifier FONT = Identifier.of("motviykavisuals", "inter");
+              public static final Style STYLE = Style.EMPTY.withFont(FONT);
+              public static Text text(String t) { return Text.literal(t).fillStyle(STYLE); }
+              public static void draw(DrawContext ctx, String t, int x, int y, int col) {
+                  ctx.drawText(MinecraftClient.getInstance().textRenderer, text(t), x, y, col, false);
+              }
+              public static void drawGradient(DrawContext ctx, String t, int x, int y, int c1, int c2) {
+                  var tr = MinecraftClient.getInstance().textRenderer;
+                  int cx = x;
+                  for (int i = 0; i < t.length(); i++) {
+                      float f = (float) ((Math.sin((i / (double) t.length() + (System.currentTimeMillis() % 2000L) / 2000.0) * Math.PI * 2.0) * 0.5) + 0.5);
+                      int r = (int) MathHelper.lerp(f, (c1 >> 16) & 0xFF, (c2 >> 16) & 0xFF);
+                      int g = (int) MathHelper.lerp(f, (c1 >> 8) & 0xFF, (c2 >> 8) & 0xFF);
+                      int b = (int) MathHelper.lerp(f, c1 & 0xFF, c2 & 0xFF);
+                      Text ch = text(String.valueOf(t.charAt(i)));
+                      ctx.drawText(tr, ch, cx, y, (0xFF << 24) | (r << 16) | (g << 8) | b, false);
+                      cx += tr.getWidth(ch);
+                  }
+              }
+              public static int width(String t) { return MinecraftClient.getInstance().textRenderer.getWidth(text(t)); }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/gui/PulseClickGuiScreen.java
+          package ru.motviyka.visuals.gui;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.text.Text;
+          import ru.motviyka.visuals.MotviykaVisuals;
+          import ru.motviyka.visuals.module.Category;
+          import ru.motviyka.visuals.module.Module;
+          import ru.motviyka.visuals.util.PulseTextRenderer;
+          import java.util.List;
+          public class PulseClickGuiScreen extends Screen {
+              private Category activeCat = Category.RENDER;
+              public PulseClickGuiScreen() { super(Text.literal("Pulse")); }
+              @Override
+              public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+                  int w = Math.min(620, width - 20), h = Math.min(360, height - 20);
+                  int x = (width - w) / 2, y = (height - h) / 2;
+                  ctx.fill(x, y, x + w, y + h, 0xF009060F);
+                  ctx.fill(x, y, x + w, y + 1, 0xFF9B5CFF);
+                  PulseTextRenderer.drawGradient(ctx, "Motviyka Visuals", x + 12, y + 12, 0xFF9B5CFF, 0xFFD58CFF);
+                  int tx = x + 150;
+                  for (Category c : Category.values()) {
+                      boolean act = c == activeCat;
+                      PulseTextRenderer.draw(ctx, c.name(), tx, y + 12, act ? 0xFFFFFFFF : 0xFF777788);
+                      if (act) ctx.fill(tx, y + 24, tx + PulseTextRenderer.width(c.name()), y + 26, 0xFF9B5CFF);
+                      tx += 80;
+                  }
+                  List<Module> list = MotviykaVisuals.getInstance().getModuleManager().getByCategory(activeCat);
+                  int cw = (w - 36) / 2;
+                  for (int i = 0; i < list.size(); i++) {
+                      Module m = list.get(i);
+                      int cx = x + 12 + (i % 2) * (cw + 12);
+                      int cy = y + 42 + (i / 2) * 36;
+                      ctx.fill(cx, cy, cx + cw, cy + 30, 0xFF0C0816);
+                      PulseTextRenderer.draw(ctx, m.getName(), cx + 8, cy + 10, m.isEnabled() ? 0xFFFFFFFF : 0xFF888899);
+                      PulseTextRenderer.draw(ctx, "•••", cx + cw - 46, cy + 10, 0xFF666688);
+                      int px = cx + cw - 26;
+                      ctx.fill(px, cy + 10, px + 18, cy + 20, m.isEnabled() ? 0xFF9B5CFF : 0xFF221A30);
+                      ctx.fill(m.isEnabled() ? px + 10 : px + 2, cy + 12, m.isEnabled() ? px + 16 : px + 8, cy + 18, 0xFFFFFFFF);
+                  }
+                  ctx.fill(x, y + h - 24, x + w, y + h, 0xFF07050D);
+                  long on = MotviykaVisuals.getInstance().getModuleManager().getModules().stream().filter(Module::isEnabled).count();
+                  PulseTextRenderer.draw(ctx, on + "/42 ON · v4.1.0 · Fabric 1.21.11", x + 12, y + h - 16, 0xFFD58CFF);
+                  super.render(ctx, mouseX, mouseY, delta);
+              }
+              @Override
+              public boolean mouseClicked(double mx, double my, int b) {
+                  int w = Math.min(620, width - 20), h = Math.min(360, height - 20);
+                  int x = (width - w) / 2, y = (height - h) / 2;
+                  int tx = x + 150;
+                  for (Category c : Category.values()) {
+                      if (mx >= tx && mx <= tx + 70 && my >= y + 8 && my <= y + 26) { activeCat = c; return true; }
+                      tx += 80;
+                  }
+                  List<Module> list = MotviykaVisuals.getInstance().getModuleManager().getByCategory(activeCat);
+                  int cw = (w - 36) / 2;
+                  for (int i = 0; i < list.size(); i++) {
+                      int cx = x + 12 + (i % 2) * (cw + 12), cy = y + 42 + (i / 2) * 36;
+                      if (mx >= cx && mx <= cx + cw && my >= cy && my <= cy + 30) { list.get(i).toggle(); return true; }
+                  }
+                  return super.mouseClicked(mx, my, b);
+              }
+              @Override
+              public boolean shouldPause() { return false; }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/hud/PulseHudRenderer.java
+          package ru.motviyka.visuals.hud;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import ru.motviyka.visuals.MotviykaVisuals;
+          import ru.motviyka.visuals.module.Module;
+          import ru.motviyka.visuals.util.PulseTextRenderer;
+          import java.time.LocalTime;
+          import java.time.format.DateTimeFormatter;
+          import java.util.Comparator;
+          import java.util.List;
+          public class PulseHudRenderer {
+              public static void render(DrawContext ctx) {
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  if (mc.options.hudHidden) return;
+                  int sw = mc.getWindow().getScaledWidth();
+                  String s = "✦ Motviyka Visuals · " + mc.getCurrentFps() + " fps · " + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+                  int w = PulseTextRenderer.width(s) + 16, x = (sw - w) / 2;
+                  ctx.fill(x, 4, x + w, 22, 0xD20A0714);
+                  ctx.fill(x, 4, x + w, 5, 0xFF9B5CFF);
+                  PulseTextRenderer.drawGradient(ctx, s, x + 8, 9, 0xFF9B5CFF, 0xFFD58CFF);
+                  List<Module> list = MotviykaVisuals.getInstance().getModuleManager().getModules().stream().filter(Module::isEnabled)
+                          .sorted(Comparator.comparingInt((Module m) -> PulseTextRenderer.width(m.getName())).reversed()).toList();
+                  int y = 4;
+                  for (int i = 0; i < list.size(); i++) {
+                      String n = list.get(i).getName();
+                      int mw = PulseTextRenderer.width(n) + 8;
+                      ctx.fill(sw - mw - 2, y, sw - 2, y + 11, 0xB0080512);
+                      PulseTextRenderer.draw(ctx, n, sw - mw + 2, y + 2, 0xFFFFFFFF);
+                      ctx.fill(sw - 2, y, sw, y + 11, (i % 2 == 0) ? 0xFF9B5CFF : 0xFFD58CFF);
+                      y += 11;
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/module/Category.java
+          package ru.motviyka.visuals.module;
+          public enum Category { RENDER, WORLD, HUD, OPTIMIZATION, CLIENT }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/module/Module.java
+          package ru.motviyka.visuals.module;
+          public class Module {
+              private final String name;
+              private final Category category;
+              private boolean enabled;
+              public Module(String n, Category c, boolean d) { this.name = n; this.category = c; this.enabled = d; }
+              public String getName() { return name; }
+              public Category getCategory() { return category; }
+              public boolean isEnabled() { return enabled; }
+              public void toggle() { this.enabled = !this.enabled; }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/module/ModuleManager.java
+          package ru.motviyka.visuals.module;
+          import java.util.ArrayList;
+          import java.util.List;
+          public class ModuleManager {
+              private final List<Module> list = new ArrayList<>();
+              public ModuleManager() {
+                  String[] r = {"Sky Tint","Atmosphere","Color Grading","Vignette","Crosshair","Ambient FX","ViewModel","Hand Glow","Trails","Jump Circles","Zoom (C)","No Hurt Cam","No Fire Overlay","Block Outline","Target ESP","Hit Color","Animations","Custom Fog","Aspect Ratio","Fullbright"};
+                  for (String s : r) list.add(new Module(s, Category.RENDER, true));
+                  list.add(new Module("Custom Weather", Category.WORLD, true));
+                  list.add(new Module("Custom Time", Category.WORLD, true));
+                  list.add(new Module("Seasonal Weather", Category.WORLD, false));
+                  String[] h = {"Watermark","ArrayList","Info HUD","Armor HUD","Potion HUD","Keystrokes","Status HUD","Compass","Session Info","Notifications"};
+                  for (String s : h) list.add(new Module(s, Category.HUD, true));
+                  String[] o = {"Particle Limiter","Background FPS","No Clouds","No Entity Shadows","Minimal Particles","Render Distance Cap"};
+                  for (String s : o) list.add(new Module(s, Category.OPTIMIZATION, true));
+                  list.add(new Module("Theme", Category.CLIENT, true));
+                  list.add(new Module("ClickGUI", Category.CLIENT, true));
+                  list.add(new Module("Menu Branding", Category.CLIENT, true));
+              }
+              public List<Module> getModules() { return list; }
+              public List<Module> getByCategory(Category c) { return list.stream().filter(m -> m.getCategory() == c).toList(); }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/mixin/GuiMixin.java
+          package ru.motviyka.visuals.mixin;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.hud.InGameHud;
+          import net.minecraft.client.render.RenderTickCounter;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import ru.motviyka.visuals.hud.PulseHudRenderer;
+          @Mixin(InGameHud.class)
+          public class GuiMixin {
+              @Inject(method = "render", at = @At("TAIL"))
+              private void onRender(DrawContext ctx, RenderTickCounter tc, CallbackInfo ci) { PulseHudRenderer.render(ctx); }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/mixin/LevelRendererMixin.java
+          package ru.motviyka.visuals.mixin;
+          import net.minecraft.client.render.*;
+          import net.minecraft.client.util.math.MatrixStack;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.world.level.block.state.BlockState;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          @Mixin(LevelRenderer.class)
+          public class LevelRendererMixin {
+              @Inject(method = "drawBlockOutline", at = @At("HEAD"), cancellable = true)
+              private void onOutline(MatrixStack ms, VertexConsumer vc, Entity e, double x, double y, double z, BlockPos p, BlockState s, CallbackInfo ci) {
+                  ci.cancel();
+                  WorldRenderer.drawBox(ms, vc, p.getX()-x, p.getY()-y, p.getZ()-z, p.getX()+1-x, p.getY()+1-y, p.getZ()+1-z, 0.61f, 0.36f, 1.0f, 0.95f);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/mixin/LevelMixin.java
+          package ru.motviyka.visuals.mixin;
+          import net.minecraft.util.math.Vec3d;
+          import net.minecraft.world.World;
+          import org.spongepowered.asm.mixin.Final;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          @Mixin(World.class)
+          public class LevelMixin {
+              @Shadow @Final public boolean isClient;
+              @Inject(method = "getSkyColor", at = @At("HEAD"), cancellable = true)
+              private void onSky(Vec3d pos, float delta, CallbackInfoReturnable<Vec3d> cir) {
+                  if (this.isClient) cir.setReturnValue(new Vec3d(0.38, 0.18, 0.68));
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/mixin/ItemInHandRendererMixin.java
+          package ru.motviyka.visuals.mixin;
+          import com.mojang.blaze3d.systems.RenderSystem;
+          import net.minecraft.client.network.AbstractClientPlayerEntity;
+          import net.minecraft.client.render.VertexConsumerProvider;
+          import net.minecraft.client.render.item.HeldItemRenderer;
+          import net.minecraft.client.util.math.MatrixStack;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.util.Hand;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          @Mixin(HeldItemRenderer.class)
+          public class ItemInHandRendererMixin {
+              @Inject(method = "renderFirstPersonItem", at = @At("HEAD"))
+              private void onHead(AbstractClientPlayerEntity p, float td, float pitch, Hand h, float sp, ItemStack item, float ep, MatrixStack ms, VertexConsumerProvider vcp, int light, CallbackInfo ci) {
+                  RenderSystem.setShaderColor(0.75f, 0.45f, 1.0f, 0.95f);
+              }
+              @Inject(method = "renderFirstPersonItem", at = @At("RETURN"))
+              private void onReturn(AbstractClientPlayerEntity p, float td, float pitch, Hand h, float sp, ItemStack item, float ep, MatrixStack ms, VertexConsumerProvider vcp, int light, CallbackInfo ci) {
+                  RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/ru/motviyka/visuals/mixin/GameRendererMixin.java
+          package ru.motviyka.visuals.mixin;
+          import net.minecraft.client.render.GameRenderer;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          @Mixin(GameRenderer.class)
+          public class GameRendererMixin {
+              @Inject(method = "bobViewWhenHurt", at = @At("HEAD"), cancellable = true)
+              private void onHurt(CallbackInfo ci) { ci.cancel(); }
+          }
+          EOF
+
+      - name: Build Fabric Mod JAR
+        run: ./gradlew build
+
+      - name: Upload JAR to Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: motviykavisuals-4.1.0-fabric-1.21.11
+          path: build/libs/*.jar
